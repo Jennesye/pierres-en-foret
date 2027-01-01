@@ -47,7 +47,17 @@ async function recoit(input){
   try{await garde(t)}catch(e){carnet=carnet.filter(x=>x.id!==t.id);return msg('Le téléphone n’a plus de place pour enregistrer. Garde ta vidéo dans Photos et libère de l’espace.',true)}
   msg((rate?'Un fichier n’a pas pu être lu. ':'')+(reseau&&cle?'C’est enregistré, je cherche.':reseau?'C’est enregistré dans ton téléphone.':'C’est enregistré. Je chercherai quand tu auras du réseau et que l’appli sera ouverte.'));
   dessine();fiche(t.id);file();
+  if(input.id!=='galerie')position(t,true);
 }
+// la position est relevée au moment du film ; pour une ancienne photo, seulement à la demande
+function position(t,auto){
+  const dit=x=>{if(ouvert===t.id&&$('gps-t'))$('gps-t').textContent=x};
+  if(!navigator.geolocation)return dit('Position indisponible sur ce téléphone.');
+  dit('Recherche de ta position…');
+  navigator.geolocation.getCurrentPosition(async p=>{if(!carnet.includes(t))return;t.gps={lat:p.coords.latitude,lon:p.coords.longitude,prec:p.coords.accuracy};try{await garde(t);dit(ouGps(t));points()}catch(e){dit('La position n’a pas pu être enregistrée.')}},
+    e=>dit(t.gps?ouGps(t):e.code===1?'Position refusée. Autorise la localisation pour cette appli dans les réglages du téléphone.':'Position introuvable ici. Réessaie à découvert avec le bouton.'),{enableHighAccuracy:true,timeout:45000,maximumAge:auto?15000:0});
+}
+const ouGps=t=>t.gps?`Position : ${(+t.gps.lat).toFixed(5)}, ${(+t.gps.lon).toFixed(5)} (à ${Math.round(t.gps.prec)} m près)`:'';
 for(const i of ['film','photo','galerie'])$(i).onchange=e=>recoit(e.target);
 
 // ---------- réseau ----------
@@ -105,20 +115,30 @@ const maj=t=>{dessine();if(ouvert===t.id&&!$('d').contains(document.activeElemen
 
 // ---------- photos Wikimedia Commons ----------
 const texte=h=>new DOMParser().parseFromString(String(h||''),'text/html').body.textContent.trim().replace(/\s+/g,' ').slice(0,120);
+const ERR_RESEAU=()=>Object.assign(Error('commons'),{attendre:true});
+// image enregistrée dans le téléphone ; à défaut, simple lien affiché quand il y a du réseau
+async function copie(u){const v=u.replace('https://thumb.wikimedia.org/','https://upload.wikimedia.org/').split('?')[0];
+  for(const x of new Set([u,v]))try{const r=await fetch(x);if(r.ok)return{src:await image(await r.blob(),480,.78)}}catch(e){}
+  return{lien:u}}
 async function commons(q,n=3){
-  const u='https://commons.wikimedia.org/w/api.php?'+new URLSearchParams({action:'query',format:'json',origin:'*',generator:'search',gsrnamespace:6,gsrlimit:10,gsrsearch:q+' filetype:bitmap',prop:'imageinfo',iiprop:'url|extmetadata|mime',iiurlwidth:500,iiextmetadatafilter:'LicenseShortName|Artist'});
-  const r=await fetch(u);if(!r.ok)throw Object.assign(Error('commons'),{attendre:r.status===429||r.status>=500});const j=await r.json();if(j.error)throw Object.assign(Error('commons'),{attendre:true});
-  const out=[];for(const p of Object.values(j.query?.pages||{}).sort((a,b)=>a.index-b.index)){if(out.length>=n)break;const i=p.imageinfo?.[0],m=i?.extmetadata||{},lic=texte(m.LicenseShortName?.value);
-    if(!i?.thumburl||!/^image\/(jpeg|png)$/.test(i.mime)||!/^(cc|public domain|pd|no restrictions|attribution)/i.test(lic))continue;
-    try{const b=await(await fetch(i.thumburl)).blob();out.push({src:await image(b,480,.78),auteur:texte(m.Artist?.value)||'Auteur non indiqué',licence:lic,page:i.descriptionurl})}catch(e){}}
+  const mots=String(q||'').trim().split(/\s+/),out=[],vus=new Set();
+  // du plus précis au plus large, tant qu'il manque des photos
+  for(const m of new Set([mots.join(' '),mots.slice(0,2).join(' '),mots[0]])){if(!m||out.length>=n)break;
+    const r=await fetch('https://commons.wikimedia.org/w/api.php?'+new URLSearchParams({action:'query',format:'json',origin:'*',generator:'search',gsrnamespace:6,gsrlimit:12,gsrsearch:m+' filetype:bitmap',prop:'imageinfo',iiprop:'url|extmetadata|mime',iiurlwidth:500,iiextmetadatafilter:'LicenseShortName|Artist'}));
+    if(!r.ok)throw ERR_RESEAU();const j=await r.json();if(j.error)throw ERR_RESEAU();
+    for(const p of Object.values(j.query?.pages||{}).sort((a,b)=>a.index-b.index)){if(out.length>=n)break;const i=p.imageinfo?.[0],d=i?.extmetadata||{},lic=texte(d.LicenseShortName?.value);
+      if(vus.has(p.pageid)||!i?.thumburl||!/^image\/(jpeg|png)$/.test(i.mime)||!/^(cc|public domain|pd|no restrictions|attribution)/i.test(lic))continue;
+      vus.add(p.pageid);out.push({...await copie(i.thumburl),auteur:texte(d.Artist?.value)||'Auteur non indiqué',licence:lic,page:i.descriptionurl})}}
   return out;
 }
-async function photosPour(t){const k=t.ref||'t-'+t.id;if(photos.get(k)?.length)return;const f=toutes().find(x=>x.id===t.ref),l=await commons(f?.q||t.fiche.recherche||t.fiche.nom);if(l.length){photos.set(k,l);await ecrit('photos',{id:k,liste:l})}}
+const gardePh=async(id,liste)=>{photos.set(id,liste);await ecrit('photos',{id,liste,v:2})};
+const img=p=>vue(p?.src)||(/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(p?.lien||'')?esc(p.lien):'');
+async function photosPour(t){const k=t.ref||'t-'+t.id;if(photos.get(k)?.length)return;const f=toutes().find(x=>x.id===t.ref),l=await commons(f?.q||t.fiche.recherche||t.fiche.nom);if(l.length)await gardePh(k,l)}
 let dl=false;
 async function telecharge(){
   if(dl){dl=false;return}dl=true;$('ph-go').textContent='Mettre en pause';let rate=0,suite=0;
   for(const f of fiches){if(!dl)break;if(photos.has(f.id))continue;
-    try{const l=await commons(f.q);photos.set(f.id,l);await ecrit('photos',{id:f.id,liste:l});suite=0}catch(e){rate++;if(e.attendre||++suite>=3||e.name==='QuotaExceededError'){$('ph-etat').textContent=e.name==='QuotaExceededError'?'Plus assez de place dans le téléphone.':'Le téléchargement s’est interrompu. Réessaie dans quelques minutes, il reprendra où il en était.';dl=false;bilan(true);return fin()}}
+    try{const l=await commons(f.q);await gardePh(f.id,l);suite=0}catch(e){rate++;if(e.attendre||++suite>=3||e.name==='QuotaExceededError'){$('ph-etat').textContent=e.name==='QuotaExceededError'?'Plus assez de place dans le téléphone.':'Le téléchargement s’est interrompu. Réessaie dans quelques minutes, il reprendra où il en était.';dl=false;bilan(true);return fin()}}
     bilan();await new Promise(r=>setTimeout(r,400))}
   dl=false;bilan();fin();
   function fin(){$('ph-go').textContent='Télécharger les photos';guide()}
@@ -141,7 +161,7 @@ function dessine(){
 }
 const dlst=l=>`<dl>${l.filter(x=>x[1]).map(x=>`<div><dt>${x[0]}</dt><dd>${esc(x[1])}</dd></div>`).join('')}</dl>`;
 const ul=(t,a)=>arr(a).length?`<h3 style="margin-top:20px">${t}</h3><ul>${arr(a).map(x=>`<li>${typeof x==='object'?`<b>${esc(x.nom)}</b> : ${esc(x.difference)}`:esc(x)}</li>`).join('')}</ul>`:'';
-const album=(k,retire)=>{const l=arr(photos.get(k));return l.length?`<div class="strip">${l.map((p,i)=>`<figure><img src="${vue(p.src)}" alt=""><figcaption>${esc(p.auteur)}, ${esc(p.licence)}, image réduite. ${/^https:\/\/commons\.wikimedia\.org\//.test(p.page)?`<a href="${esc(p.page)}" target="_blank" rel="noopener">Source</a>`:''}</figcaption>${retire?`<button data-retire="${i}" aria-label="Retirer la photo ${i+1}">Retirer</button>`:''}</figure>`).join('')}</div><p class="small">Photos trouvées automatiquement sur Wikimedia Commons, non vérifiées.</p>`:''};
+const album=(k,retire)=>{const l=arr(photos.get(k));return l.length?`<div class="strip">${l.map((p,i)=>`<figure><img src="${img(p)}" alt=""><figcaption>${esc(p.auteur)}, ${esc(p.licence)}, image réduite. ${/^https:\/\/commons\.wikimedia\.org\//.test(p.page)?`<a href="${esc(p.page)}" target="_blank" rel="noopener">Source</a>`:''}</figcaption>${retire?`<button data-retire="${i}" aria-label="Retirer la photo ${i+1}">Retirer</button>`:''}</figure>`).join('')}</div><p class="small">Photos trouvées automatiquement sur Wikimedia Commons, non vérifiées.</p>`:''};
 const miennes=id=>carnet.filter(t=>t.etat==='ok'&&t.ref===id);
 const techClaude=f=>`<p>${esc(f.resume)}</p>${ul('Ce qui se voit',f.indices)}${ul('Elle pourrait aussi être',f.autres)}${ul('Pour vérifier',f.tests)}<h3 style="margin-top:20px">Fiche technique</h3>${dlst([['Famille',FAM[f.famille]],['Composition',f.composition],['Dureté',f.durete],['Densité',f.densite],['Éclat',f.eclat],['Formation',f.formation],['Se trouve',f.lieux],['Utilisation',f.utilisation],['Traitement',f.traitement]])}${f.precautions?`<p class="alerte">${esc(f.precautions)}</p>`:''}`;
 const techGuide=f=>`${f.attention?`<p class="alerte">${esc(f.attention)}</p>`:''}<p>${esc(f.voir)}</p>${dlst([['Famille',FAM[f.fam]],['À ne pas confondre',f.ressemble],['Où la trouver',f.ou],['Dureté',f.dmin===f.dmax?f.dmin+'':`${f.dmin} à ${f.dmax}`.replaceAll('.',',')],['Vinaigre',{o:'Fait des bulles',p:'Peu ou parfois',n:'Pas de bulles'}[f.vin]],['Aimant',{o:'Colle',p:'Un peu parfois',n:'Non'}[f.aim]],['Poids',{l:'Légère',n:'Normal',h:'Lourde'}[f.poids]],['Fréquence',{1:'Courante',2:'Assez courante',3:'Rare'}[f.freq]]])}`;
@@ -160,8 +180,8 @@ function fiche(id){
   if(gf&&!(f&&norme(f.nom)===norme(t.nom)))h+=techGuide(gf);
   if(t.etat==='ok')h+=album(k);
   h+=`<h3 style="margin-top:28px">Mes observations</h3><div class="form">${OBS.map(o=>`<label>${o[1]}<select id="o-${o[0]}"><option value="">Je ne sais pas</option>${o[2].map(x=>`<option ${t.obs[o[0]]===x?'selected':''}>${x}</option>`).join('')}</select></label>`).join('')}<label class="wide">Lieu<input id="o-lieu" autocomplete="off" value="${esc(t.lieu)}"></label><label class="wide">Notes<textarea id="o-note" rows="2">${esc(t.note)}</textarea></label></div>
-  <p class="small" id="gps-t">${t.gps?`Position : ${t.gps.lat.toFixed(5)}, ${t.gps.lon.toFixed(5)} (à ${Math.round(t.gps.prec)} m près)`:''}</p><p class="small" id="f-etat" role="status">Filmée le ${jour(t.date)}. Tes observations s'enregistrent toutes seules.</p>
-  <div class="row"><button id="gps">Noter ma position</button>${t.etat==='encours'?'':`<button id="relance">${f||t.etat==='erreur'?'Relancer la recherche':'Chercher maintenant'}</button>`}${navigator.canShare?'<button id="partage">Partager les photos</button>':''}<button id="g-aide">Ouvrir le guide</button><button class="bad" id="sup">Supprimer</button></div>`;
+  <p class="small" id="gps-t">${esc(ouGps(t))}</p><p class="small" id="f-etat" role="status">Filmée le ${jour(t.date)}. Tes observations s'enregistrent toutes seules.</p>
+  <div class="row"><button id="gps">${t.gps?'Refaire la position':'Noter ma position'}</button>${t.gps?'<button id="voir-carte">Voir sur la carte</button>':''}${t.etat==='encours'?'':`<button id="relance">${f||t.etat==='erreur'?'Relancer la recherche':'Chercher maintenant'}</button>`}${navigator.canShare?'<button id="partage">Partager les photos</button>':''}<button id="g-aide">Ouvrir le guide</button><button class="bad" id="sup">Supprimer</button></div>`;
   ouvre(h);
   const dit=x=>{if($('f-etat'))$('f-etat').textContent=x},on=(i,fn)=>{if($(i))$(i).onclick=()=>Promise.resolve(fn()).catch(()=>dit('Ça n’a pas été enregistré. Réessaie.'))};
   const lit=()=>{for(const o of OBS)t.obs[o[0]]=$('o-'+o[0]).value||undefined;t.lieu=$('o-lieu').value.trim();t.note=$('o-note').value.trim()};
@@ -174,16 +194,17 @@ function fiche(id){
   on('force',()=>{t.force=true;return relance()});
   on('relance',()=>{t.nom='';t.ref=null;photos.delete('t-'+t.id);return relance()});
   on('g-aide',()=>{$('d').close();$('g-det').open=true;va('guide')});
-  on('gps',()=>{dit('Recherche de ta position…');navigator.geolocation?navigator.geolocation.getCurrentPosition(p=>{t.gps={lat:p.coords.latitude,lon:p.coords.longitude,prec:p.coords.accuracy};garde(t).then(()=>{if(ouvert===id){$('gps-t').textContent=`Position : ${t.gps.lat.toFixed(5)}, ${t.gps.lon.toFixed(5)} (à ${Math.round(t.gps.prec)} m près)`;dit('Position enregistrée.')}})},()=>dit('Position indisponible. Vérifie l’autorisation de localisation.'),{enableHighAccuracy:true,timeout:30000}):dit('Position indisponible.')});
+  on('gps',()=>position(t,false));
   if($('partage'))$('partage').onclick=()=>{const fs=t.vues.map((v,i)=>new File([octets(v)],`pierre-${i+1}.jpg`,{type:'image/jpeg'}));if(navigator.canShare({files:fs}))navigator.share({files:fs}).catch(()=>{});else dit('Le partage de photos n’est pas possible ici.')};
-  let sur=false;on('sup',async()=>{if(!sur){sur=true;$('sup').textContent='Confirmer la suppression';return}carnet=carnet.filter(x=>x!==t);await efface('carnet',id);await efface('photos','t-'+id);dessine();guide();$('d').close()});
+  let sur=false;on('sup',async()=>{if(!sur){sur=true;$('sup').textContent='Confirmer la suppression';return}carnet=carnet.filter(x=>x!==t);await efface('carnet',id);await efface('photos','t-'+id);dessine();guide();points();$('d').close()});
+  on('voir-carte',()=>{$('d').close();va('carte');carteGeo?.setView([t.gps.lat,t.gps.lon],15)});
 }
 const octets=u=>{const b=atob(u.split(',')[1]),a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a};
 // une pierre validée rejoint le guide, avec les photos de la personne
 async function valide(t,nom){
   const f=t.fiche,meme=f&&norme(f.nom)===norme(nom);let g=cherche(nom);
   if(!g){const x=meme?f.guide||{}:{};g={id:'p-'+nid(),nom,perso:true,fam:meme?f.famille:'Mi',coul:arr(x.couleurs).join(''),asp:arr(x.aspects).join(''),dmin:+x.durete_min||1,dmax:+x.durete_max||10,vin:x.vinaigre||'p',aim:x.aimant||'p',poids:x.poids||'n',freq:2,voir:meme?f.resume:'Nom ajouté par toi.',ressemble:meme?arr(f.autres).map(a=>a.nom).join(', '):'',ou:meme?f.lieux:'',attention:meme?f.precautions:'',q:meme?f.recherche:nom};
-    perso.push(g);await ecrit('perso',g);const l=photos.get('t-'+t.id);if(l&&meme){photos.set(g.id,l);await ecrit('photos',{id:g.id,liste:l})}}
+    perso.push(g);await ecrit('perso',g);const l=photos.get('t-'+t.id);if(l&&meme){await gardePh(g.id,l)}}
   photos.delete('t-'+t.id);await efface('photos','t-'+t.id);
   t.nom=g.nom;t.ref=g.id;t.etat='ok';t.erreur='';await garde(t);dessine();guide();fiche(t.id);
   if(reseau&&!photos.get(g.id)?.length)photosPour(t).then(()=>maj(t)).catch(()=>{});
@@ -205,17 +226,37 @@ function guide(){
   let l=toutes().filter(f=>!q||norme(f.nom+' '+f.ressemble).includes(q)).map(f=>({f,n:note(f)}));
   if(actif)l=l.filter(x=>x.n>=.6).sort((a,b)=>b.n-a.n||a.f.freq-b.f.freq);else l.sort((a,b)=>(q?norme(b.f.nom).startsWith(q)-norme(a.f.nom).startsWith(q):0)||a.f.nom.localeCompare(b.f.nom,'fr'));
   $('g-compte').textContent=actif?(l.length?`${l.length} fiches possibles, les plus proches d'abord. C'est une aide, pas une certitude.`:'Rien ne correspond. Retire une réponse dont tu doutes.'):`${fiches.length} fiches disponibles sans réseau${perso.length?`, plus ${perso.length} ajoutée${perso.length>1?'s':''} par toi`:''}.`;
-  $('g-liste').innerHTML=l.slice(0,limite).map(({f,n})=>{const m=miennes(f.id),s=vue(m[0]?.vues[0]||photos.get(f.id)?.[0]?.src||'');return`<button class="carte" data-g="${esc(f.id)}">${s?`<img loading="lazy" src="${s}" alt="">`:`<span class="ph" aria-hidden="true">${esc(f.nom[0])}</span>`}<b>${esc(f.nom)}</b><span class="small">${n!=null?(n>.95?'Tout correspond':n>=.8?'Très proche':'Proche'):FAM[f.fam]||''}${m.length?', trouvée par toi':''}</span></button>`}).join('');
+  $('g-liste').innerHTML=l.slice(0,limite).map(({f,n})=>{const m=miennes(f.id),s=vue(m[0]?.vues[0])||img(photos.get(f.id)?.[0]);return`<button class="carte" data-g="${esc(f.id)}">${s?`<img loading="lazy" src="${s}" alt="">`:`<span class="ph" aria-hidden="true">${esc(f.nom[0])}</span>`}<b>${esc(f.nom)}</b><span class="small">${n!=null?(n>.95?'Tout correspond':n>=.8?'Très proche':'Proche'):FAM[f.fam]||''}${m.length?', trouvée par toi':''}</span></button>`}).join('');
   $('g-plus').hidden=l.length<=limite;
 }
-function ficheG(id){const f=toutes().find(x=>x.id===id);if(!f)return;const m=miennes(id);
-  ouvre(`<h2>${esc(f.nom)}</h2>${album(id,true)||'<p class="small">Pas encore de photo. Tu peux télécharger celles du guide dans les réglages.</p>'}${techGuide(f)}${m.length?`<h3>Mes trouvailles</h3><div class="grid">${m.map(carteT).join('')}</div>`:''}`);
-  for(const b of $('d').querySelectorAll('[data-retire]'))b.onclick=async()=>{const l=photos.get(id).filter((_,i)=>i!=b.dataset.retire);photos.set(id,l);await ecrit('photos',{id,liste:l});guide();ficheG(id)}}
+function ficheG(id){const f=toutes().find(x=>x.id===id);if(!f)return;ouvert='g:'+id;const m=miennes(id);
+  ouvre(`<h2>${esc(f.nom)}</h2>${album(id,true)||`<p class="small" id="ph-f" role="status">${photos.has(id)?'Aucune photo libre trouvée pour cette fiche.':reseau?'Je cherche des photos…':'Pas encore de photo. Elles se chargeront quand tu auras du réseau.'}</p>`}${techGuide(f)}${m.length?`<h3>Mes trouvailles</h3><div class="grid">${m.map(carteT).join('')}</div>`:''}`);
+  for(const b of $('d').querySelectorAll('[data-retire]'))b.onclick=async()=>{const l=photos.get(id).filter((_,i)=>i!=b.dataset.retire);await gardePh(id,l);guide();ficheG(id)};
+  if(!photos.has(id)&&reseau)commons(f.q||f.nom).then(async l=>{await gardePh(id,l);guide();if(ouvert==='g:'+id)ficheG(id)}).catch(()=>{if(ouvert==='g:'+id&&$('ph-f'))$('ph-f').textContent='Wikimedia ne répond pas pour le moment. Rouvre la fiche dans quelques minutes.'})}
 $('g-q').oninput=()=>{limite=40;guide()};$('g-plus').onclick=()=>{limite+=40;guide()};$('c-q').oninput=dessine;
 document.addEventListener('click',e=>{const b=e.target.closest('[data-t],[data-g]');if(b)b.dataset.t?fiche(b.dataset.t):ficheG(b.dataset.g)});
 
+// ---------- carte ----------
+let carteGeo=null,calque=null,moi=null,cadre=false;
+function carte(){
+  if(!window.L){$('m-compte').textContent='La carte n’a pas pu être chargée. Rouvre l’appli avec du réseau.';return}
+  if(!carteGeo){carteGeo=L.map('carte',{maxZoom:18,minZoom:4}).setView([46.6,2.4],5);carteGeo.attributionControl.setPrefix('');
+    fetch('france.json').then(r=>r.json()).then(j=>L.geoJSON(j,{interactive:false,style:{color:'#4b8a74',weight:1,fillColor:'#4b8a74',fillOpacity:.08},attribution:'Contours IGN, INSEE'}).addTo(carteGeo)).catch(()=>{});
+    L.tileLayer('https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',{maxZoom:18,attribution:'© IGN'}).addTo(carteGeo);
+    calque=L.layerGroup().addTo(carteGeo)}
+  setTimeout(()=>{carteGeo.invalidateSize();points();if(!cadre){cadre=true;tout()}},0);
+}
+const placees=()=>carnet.filter(t=>t.gps&&isFinite(t.gps.lat)&&isFinite(t.gps.lon));
+function points(){const l=placees(),s=carnet.length-l.length;
+  $('m-compte').textContent=l.length?`${l.length} pierre${l.length>1?'s':''} sur la carte${s?`, ${s} sans position`:''}.`:'Aucune pierre placée. La position est notée quand tu filmes ou prends une photo avec l’appli.';
+  if(!calque)return;calque.clearLayers();
+  for(const t of l)L.circleMarker([t.gps.lat,t.gps.lon],{radius:10,color:'#fff',weight:3,fillColor:t.etat==='ok'?'#0b5a45':'#c2410c',fillOpacity:1}).bindPopup(()=>{const d=document.createElement('div');d.innerHTML=`<img src="${vue(t.vues[0])}" alt=""><b>${esc(t.nom||t.fiche?.nom||'Pierre du '+jour(t.date))}</b><br>${t.etat==='ok'?jour(t.date):ETATS[t.etat]}<button data-t="${esc(t.id)}">Ouvrir la fiche</button>`;d.querySelector('button').onclick=()=>fiche(t.id);return d}).addTo(calque)}
+function tout(){const l=placees();if(l.length)carteGeo.fitBounds(l.map(t=>[t.gps.lat,t.gps.lon]),{padding:[40,40],maxZoom:14,animate:false});else carteGeo.setView([46.6,2.4],5)}
+$('m-tout').onclick=()=>carteGeo&&tout();
+$('m-moi').onclick=()=>{if(!carteGeo)return;$('m-compte').textContent='Recherche de ta position…';navigator.geolocation?.getCurrentPosition(p=>{const c=[p.coords.latitude,p.coords.longitude];moi?.remove();moi=L.circleMarker(c,{radius:8,color:'#fff',weight:3,fillColor:'#1d6fd1',fillOpacity:1}).bindTooltip('Tu es ici').addTo(carteGeo);carteGeo.setView(c,15);points()},()=>{$('m-compte').textContent='Position introuvable. Vérifie que la localisation est autorisée.'},{enableHighAccuracy:true,timeout:30000})};
+
 // ---------- menu et réglages ----------
-function va(v){for(const x of ['film','guide','carnet','reglages'])$('v-'+x).hidden=x!==v;for(const b of document.querySelectorAll('nav button'))b.dataset.v===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');scrollTo(0,0);if(v==='reglages'){bilan();etatCle()}}
+function va(v){for(const x of ['film','guide','carnet','carte','reglages'])$('v-'+x).hidden=x!==v;for(const b of document.querySelectorAll('nav button'))b.dataset.v===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');scrollTo(0,0);if(v==='reglages'){bilan();etatCle()}if(v==='carte')carte()}
 document.querySelector('nav').onclick=e=>{const b=e.target.closest('button');if(b)va(b.dataset.v)};$('va-cle').onclick=()=>va('reglages');
 async function etatCle(){const d=await regle('depense')||0;$('cle-etat').textContent=(cleKo||(cle?'Clé enregistrée, recherche automatique activée.':'Aucune clé enregistrée.'))+(d?` Dépense estimée depuis le début : ${d.toFixed(2).replace('.',',')} $.`:'')}
 $('cle-ok').onclick=async()=>{const v=$('cle').value.trim();if(!/^sk-ant-[\w-]{20,}$/.test(v)){$('cle-etat').textContent='Cette clé n’a pas la bonne forme. Elle doit commencer par sk-ant-.';return}cle=v;cleKo='';pause=0;$('cle').value='';await ecrit('reglages',v,'cle');etatCle();dessine();sonde()};
@@ -225,7 +266,7 @@ $('sauve').onclick=async()=>{const n=`pierres-${new Date().toLocaleDateString('s
   const a=document.createElement('a');a.href=URL.createObjectURL(f);a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),60000);$('s-etat').textContent='Sauvegarde créée. La clé n’est pas dedans.'};
 $('restaure').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const j=JSON.parse(await f.text());if(j.appli!=='pierres-foret')throw 0;let n=0;
   for(const g of arr(j.perso))if(g?.id&&/^p-\w+$/.test(g.id)&&!perso.some(x=>x.id===g.id)){const p={...g,nom:String(g.nom||'?'),coul:String(g.coul||''),asp:String(g.asp||''),ressemble:String(g.ressemble||'')};perso.push(p);await ecrit('perso',p)}
-  for(const t of arr(j.carnet))if(t?.id&&/^\w+$/.test(t.id)&&ETATS[t.etat]&&!carnet.some(x=>x.id===t.id)){await garde({...t,vues:arr(t.vues).map(String).filter(vue),obs:t.obs||{},rejets:arr(t.rejets),etat:t.etat==='encours'?'attente':t.etat});n++}
+  for(const t of arr(j.carnet))if(t?.id&&/^\w+$/.test(t.id)&&ETATS[t.etat]&&!carnet.some(x=>x.id===t.id)){await garde({...t,vues:arr(t.vues).map(String).filter(vue),gps:t.gps&&isFinite(t.gps.lat)&&isFinite(t.gps.lon)?{lat:+t.gps.lat,lon:+t.gps.lon,prec:+t.gps.prec||0}:null,obs:t.obs||{},rejets:arr(t.rejets),etat:t.etat==='encours'?'attente':t.etat});n++}
   carnet.sort((a,b)=>b.date-a.date);$('s-etat').textContent=n?`${n} trouvaille${n>1?'s':''} restaurée${n>1?'s':''}.`:'Tout était déjà dans le carnet.';dessine();guide()}catch(x){$('s-etat').textContent='Ce fichier n’est pas une sauvegarde lisible.'}};
 
 // ---------- démarrage ----------
@@ -234,6 +275,6 @@ if('serviceWorker' in navigator){navigator.serviceWorker.addEventListener('messa
   navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('verifie')).catch(()=>pret('Le mode hors ligne n’a pas pu être installé. Ouvre l’appli dans Safari ou Chrome.'))}else pret('Ce navigateur ne permet pas le mode hors ligne.');
 (async()=>{va('film');
   try{fiches=await(await fetch('fiches.json')).json()}catch(e){msg('Le guide n’a pas pu être chargé. Rouvre l’appli avec du réseau.',true)}
-  try{[carnet,perso,cle]=await Promise.all([tous('carnet'),tous('perso'),regle('cle')]);cle=cle||'';carnet.sort((a,b)=>b.date-a.date);for(const t of carnet)if(t.etat==='encours')t.etat='attente';for(const p of await tous('photos'))photos.set(p.id,arr(p.liste));navigator.storage?.persist?.()}catch(e){msg('La mémoire du téléphone est inaccessible : rien ne sera enregistré. Quitte la navigation privée.',true)}
+  try{[carnet,perso,cle]=await Promise.all([tous('carnet'),tous('perso'),regle('cle')]);cle=cle||'';carnet.sort((a,b)=>b.date-a.date);for(const t of carnet)if(t.etat==='encours')t.etat='attente';for(const p of await tous('photos'))if(p.v===2||arr(p.liste).length)photos.set(p.id,arr(p.liste));navigator.storage?.persist?.()}catch(e){msg('La mémoire du téléphone est inaccessible : rien ne sera enregistré. Quitte la navigation privée.',true)}
   dessine();guide();sonde()})();
 }

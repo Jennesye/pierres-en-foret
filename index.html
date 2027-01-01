@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8"><title>Pierres</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src blob:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://api.anthropic.com https://commons.wikimedia.org https://upload.wikimedia.org; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://data.geopf.fr https://thumb.wikimedia.org https://upload.wikimedia.org; media-src blob:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://api.anthropic.com https://commons.wikimedia.org https://upload.wikimedia.org https://thumb.wikimedia.org; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer"><meta name="theme-color" content="#0b5a45"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Pierres">
-<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="leaflet.css"><link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png"><link rel="icon" href="icon-192.png">
 <style>
 @font-face{font-family:Gloock;src:url(gloock.woff2) format("woff2")}
 @font-face{font-family:Figtree;src:url(figtree.woff2) format("woff2");font-weight:300 900}
@@ -40,9 +40,10 @@ fieldset{border:0;padding:0;margin:18px 0}legend{font-weight:600;padding:0;margi
 .strip{display:flex;gap:10px;overflow-x:auto;padding-block:12px}.strip figure{flex:none;margin:0;width:min(230px,62vw)}.strip img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px;display:block}figcaption{font-size:13px;color:var(--soft);overflow-wrap:anywhere}
 dl{margin:10px 0}dl div{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--line)}dt{flex:0 0 112px;color:var(--soft)}dd{margin:0}
 .avis{background:var(--field);border-radius:14px;padding:16px;margin:16px 0}.alerte{color:var(--bad);font-weight:600}
-nav{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);padding-bottom:env(safe-area-inset-bottom);z-index:2}
-nav button{border:0;border-radius:0;min-height:60px;padding:6px;font-size:15px;color:var(--soft)}nav button[aria-current]{color:var(--act);box-shadow:inset 0 3px var(--act)}
+nav{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding-bottom:env(safe-area-inset-bottom);z-index:2}
+nav button{border:0;border-radius:0;min-height:60px;padding:4px;font-size:14px;color:var(--soft)}nav button[aria-current]{color:var(--act);box-shadow:inset 0 3px var(--act)}
 dialog{width:min(760px,100%);max-width:100%;max-height:100%;height:100dvh;margin:auto;border:0;padding:calc(18px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom));background:var(--bg);color:var(--ink)}dialog::backdrop{background:#03120dcc}
+#carte{height:min(62vh,560px);border-radius:14px;background:var(--field);z-index:0;margin:14px 0;font:inherit}#carte a{color:#0b5a45}#carte .leaflet-popup-content-wrapper,#carte .leaflet-popup-tip{background:var(--bg);color:var(--ink)}#carte .leaflet-popup-content img{width:120px;height:120px;object-fit:cover;border-radius:10px;display:block;margin-bottom:6px}#carte .leaflet-popup-content button{display:flex;margin-top:8px}#carte .leaflet-control-zoom a{width:44px;height:44px;line-height:44px}
 progress{width:100%;accent-color:var(--act)}
 </style></head><body>
 <main>
@@ -60,6 +61,7 @@ progress{width:100%;accent-color:var(--act)}
  <details id="g-det"><summary style="padding:14px 0;font-weight:600">Trouver le nom en décrivant la pierre</summary><div id="questions"></div><button id="g-zero">Tout effacer</button></details>
  <div class="grid" id="g-liste"></div><button id="g-plus" style="margin-top:20px">Voir la suite</button></section>
 <section id="v-carnet" hidden><h2>Mon carnet</h2><p class="small" id="c-compte"></p><label>Chercher<input id="c-q" type="search" placeholder="Nom, lieu, note" autocomplete="off"></label><div class="grid" id="c-liste"></div></section>
+<section id="v-carte" hidden><h2>La carte</h2><p class="small" id="m-compte" role="status"></p><div id="carte" role="region" aria-label="Carte des trouvailles"></div><div class="row"><button id="m-tout">Voir toutes mes pierres</button><button id="m-moi">Où suis-je ?</button></div><p class="small">Avec du réseau, le fond détaillé vient de l'IGN : il reçoit la zone affichée, pas tes pierres. Sans réseau, tu vois tes points et les contours des départements.</p></section>
 <section id="v-reglages" hidden><h2>Réglages</h2>
  <p id="pret" class="avis" role="status">Vérification du mode hors ligne…</p>
  <h3>Recherche par Claude</h3><p>Il faut une clé créée sur <a href="https://platform.claude.com" target="_blank" rel="noopener">platform.claude.com</a>. Elle est payée à l'usage, séparément de ton abonnement Claude : compte environ 10 centimes par pierre. Fixe une limite de dépense là-bas.</p>
@@ -69,7 +71,7 @@ progress{width:100%;accent-color:var(--act)}
  <h3 style="margin-top:28px">Sauvegarde</h3><p>Ton carnet n'existe que dans ce téléphone. Fais une copie de temps en temps.</p><div class="row"><button id="sauve">Sauvegarder mon carnet</button><span class="pick">Restaurer<input id="restaure" type="file" accept="application/json,.json" aria-label="Restaurer une sauvegarde"></span></div><p id="s-etat" role="status"></p>
  <h3 style="margin-top:28px">En forêt</h3><ul><li>Un objet métallique rouillé, lourd, en forme d'obus ou de grenade : ne touche à rien, éloigne-toi et appelle le 17 ou le 112.</li><li>Demande l'accord du propriétaire. Le ramassage est interdit dans les réserves naturelles et souvent réglementé dans les parcs.</li><li>Ne casse pas une roche fibreuse et ne goûte jamais une pierre.</li></ul></section>
 </main>
-<nav aria-label="Menu"><button data-v="film">Filmer</button><button data-v="guide">Guide</button><button data-v="carnet">Carnet</button><button data-v="reglages">Réglages</button></nav>
+<nav aria-label="Menu"><button data-v="film">Filmer</button><button data-v="guide">Guide</button><button data-v="carnet">Carnet</button><button data-v="carte">Carte</button><button data-v="reglages">Réglages</button></nav>
 <dialog id="d"></dialog>
-<script src="anthropic.js" defer></script><script src="app.js" defer></script>
+<script src="anthropic.js" defer></script><script src="leaflet.js" defer></script><script src="app.js" defer></script>
 </body></html>

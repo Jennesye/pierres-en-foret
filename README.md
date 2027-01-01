@@ -12,3 +12,5 @@ Pour publier une modification : changer aussi le numéro `V` dans `sw.js`.
 `anthropic.js` est le SDK officiel `@anthropic-ai/sdk` 1.25.0 regroupé avec esbuild (licence MIT). Polices Gloock et Figtree : licence SIL OFL.
 
 Installation : ouvrir l'adresse GitHub Pages dans Safari, puis Partager, « Sur l'écran d'accueil ».
+
+Carte : Leaflet 1.9.4 (licence BSD 2), fond Plan IGN (Géoplateforme), contours des départements IGN et INSEE (Licence ouverte).
