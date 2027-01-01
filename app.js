@@ -45,7 +45,7 @@ async function recoit(input){
   if(!vues.length)return msg('Ce fichier n’a pas pu être lu. Essaie avec une photo.',true);
   const t={id:nid(),date:Date.now(),vues:vues.slice(0,MAX),lieu:'',note:'',gps:null,obs:{},etat:'attente',essais:0,rejets:[],fiche:null,nom:'',ref:null};
   try{await garde(t)}catch(e){carnet=carnet.filter(x=>x.id!==t.id);return msg('Le téléphone n’a plus de place pour enregistrer. Garde ta vidéo dans Photos et libère de l’espace.',true)}
-  msg((rate?'Un fichier n’a pas pu être lu. ':'')+(reseau&&cle?'C’est enregistré, je cherche.':reseau?'C’est enregistré dans ton téléphone.':'C’est enregistré. Je chercherai quand tu auras du réseau et que l’appli sera ouverte.'));
+  msg((rate?'Un fichier n’a pas pu être lu. ':'')+(reseau&&cle?'C’est enregistré, je cherche.':reseau?'C’est enregistré dans ton téléphone.':cle?'C’est enregistré. Je chercherai quand tu auras du réseau et que l’appli sera ouverte.':'C’est enregistré dans ton téléphone.'));
   dessine();fiche(t.id);file();
   if(input.id!=='galerie')position(t,true);
 }
@@ -62,7 +62,7 @@ for(const i of ['film','photo','galerie'])$(i).onchange=e=>recoit(e.target);
 
 // ---------- réseau ----------
 async function sonde(){let ok=false;if(navigator.onLine!==false){const c=new AbortController(),t=setTimeout(()=>c.abort(),6000);try{ok=(await fetch('ping.txt?'+Date.now(),{cache:'no-store',signal:c.signal})).ok}catch(e){}clearTimeout(t)}
-  const avant=reseau;reseau=ok;$('net').classList.toggle('off',!ok);$('net').textContent=ok?'Tu as du réseau':'Pas de réseau : filme, je chercherai plus tard';if(avant!==ok)dessine();if(ok)file()}
+  const avant=reseau;reseau=ok;$('net').classList.toggle('off',!ok);$('net').textContent=ok?'Tu as du réseau':'Pas de réseau : tu peux filmer quand même';if(avant!==ok)dessine();if(ok){file();telecharge()}else bilan()}
 addEventListener('online',sonde);addEventListener('offline',sonde);document.addEventListener('visibilitychange',()=>{if(!document.hidden)sonde()});setInterval(()=>{if(!document.hidden)sonde()},30000);
 
 // ---------- recherche par Claude ----------
@@ -134,27 +134,37 @@ async function commons(q,n=3){
 const gardePh=async(id,liste)=>{photos.set(id,liste);await ecrit('photos',{id,liste,v:2})};
 const img=p=>vue(p?.src)||(/^https:\/\/(thumb|upload)\.wikimedia\.org\//.test(p?.lien||'')?esc(p.lien):'');
 async function photosPour(t){const k=t.ref||'t-'+t.id;if(photos.get(k)?.length)return;const f=toutes().find(x=>x.id===t.ref),l=await commons(f?.q||t.fiche.recherche||t.fiche.nom);if(l.length)await gardePh(k,l)}
-let dl=false;
+// les images du guide se chargent toutes seules, fiches affichées d'abord, une demande à la fois
+let dl=false,stop=false,reprise=0;
+const faites=()=>fiches.filter(f=>photos.has(f.id)).length;
+const visibles=()=>$('v-guide').hidden?[]:[...document.querySelectorAll('#g-liste [data-g]')].filter(x=>{const q=x.getBoundingClientRect();return q.bottom>0&&q.top<innerHeight*1.5}).map(x=>x.dataset.g);
+function suivante(){const v=visibles().map(i=>toutes().find(f=>f.id===i));return v.concat(fiches).find(f=>f&&!photos.has(f.id))}
 async function telecharge(){
-  if(dl){dl=false;return}dl=true;$('ph-go').textContent='Mettre en pause';let rate=0,suite=0;
-  for(const f of fiches){if(!dl)break;if(photos.has(f.id))continue;
-    try{const l=await commons(f.q);await gardePh(f.id,l);suite=0}catch(e){rate++;if(e.attendre||++suite>=3||e.name==='QuotaExceededError'){$('ph-etat').textContent=e.name==='QuotaExceededError'?'Plus assez de place dans le téléphone.':'Le téléchargement s’est interrompu. Réessaie dans quelques minutes, il reprendra où il en était.';dl=false;bilan(true);return fin()}}
-    bilan();await new Promise(r=>setTimeout(r,400))}
-  dl=false;bilan();fin();
-  function fin(){$('ph-go').textContent='Télécharger les photos';guide()}
+  if(dl||stop||!reseau||!fiches.length||document.hidden||Date.now()<reprise)return bilan();
+  dl=true;bilan();let f,suite=0,pb='';
+  while(!stop&&reseau&&!document.hidden&&(f=suivante())){
+    try{const l=await commons(f.q||f.nom);await gardePh(f.id,l);suite=0;pose(f.id)}
+    catch(e){if(e.name==='QuotaExceededError'){pb='Plus assez de place dans le téléphone pour les images.';stop=true;break}
+      if(e.attendre||++suite>=2){pb='Wikimedia demande d’attendre. Je reprends dans une minute, appli ouverte.';reprise=Date.now()+60000;setTimeout(telecharge,61000);break}}
+    bilan();await new Promise(r=>setTimeout(r,500))}
+  dl=false;bilan(pb);
 }
-function bilan(barre){const n=fiches.filter(f=>photos.has(f.id)).length;$('ph-bar').max=fiches.length||1;$('ph-bar').value=n;if(!barre)$('ph-etat').textContent=n+' fiches sur '+fiches.length+' traitées.';$('ph-go').hidden=n===fiches.length&&n>0}
-$('ph-go').onclick=telecharge;
+// met l'image dans la liste sans redessiner la page
+function pose(id){const s=img(photos.get(id)?.[0]);for(const c of document.querySelectorAll('#g-liste [data-g]'))if(c.dataset.g===id){const p=c.querySelector('.ph');if(p&&s){const i=new Image();i.alt='';i.src=s;p.replaceWith(i)}}}
+function bilan(pb){const n=faites(),t=fiches.length,fini=n===t&&t>0;$('ph-bar').max=t||1;$('ph-bar').value=n;
+  const m=fini?'Toutes les images sont dans ton téléphone.':pb||(stop?`En pause : ${n} fiches sur ${t}.`:!reseau?`${n} fiches sur ${t} ont leurs images. La suite se chargera avec du réseau.`:`Chargement des images : ${n} fiches sur ${t}.`);
+  $('ph-etat').textContent=m;$('g-images').textContent=fini?'':m;$('g-images').hidden=fini;$('ph-go').hidden=fini;$('ph-go').textContent=stop?'Reprendre':'Mettre en pause'}
+$('ph-go').onclick=()=>{stop=!stop;ecrit('reglages',stop,'pause-images');if(!stop){reprise=0;telecharge()}else bilan()};
 
 // ---------- affichage ----------
 const jour=d=>new Date(d).toLocaleDateString('fr-FR',{day:'numeric',month:'long',year:'numeric'});
 const vue=v=>/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(v)?v:'';
-const carteT=t=>`<button class="carte" data-t="${esc(t.id)}"><img src="${vue(t.vues[0])}" alt=""><b>${esc(t.nom||t.fiche?.nom||'Pierre du '+new Date(t.date).toLocaleDateString('fr-FR',{day:'numeric',month:'long'}))}</b><span class="etat ${t.etat==='reponse'?'fort':''}">${t.etat==='attente'&&reseau?(cle?'En attente':'En attente de ta clé'):ETATS[t.etat]}</span>${t.lieu?`<span class="small" style="display:block">${esc(t.lieu)}</span>`:''}</button>`;
+const carteT=t=>`<button class="carte" data-t="${esc(t.id)}"><img src="${vue(t.vues[0])}" alt=""><b>${esc(t.nom||t.fiche?.nom||'Pierre du '+new Date(t.date).toLocaleDateString('fr-FR',{day:'numeric',month:'long'}))}</b><span class="etat ${t.etat==='reponse'?'fort':''}">${t.etat==='attente'&&reseau?(cle?'En attente':'Nom à trouver'):ETATS[t.etat]}</span>${t.lieu?`<span class="small" style="display:block">${esc(t.lieu)}</span>`:''}</button>`;
 function dessine(){
   const a=carnet.filter(t=>t.etat==='reponse'),b=carnet.filter(t=>['attente','encours','erreur'].includes(t.etat));
-  $('cle-avis').hidden=!!cle&&!cleKo;if(cleKo){$('cle-avis').querySelector('b').textContent=cleKo}
+  $('cle-avis').hidden=!cleKo;if(cleKo)$('cle-avis').querySelector('b').textContent=cleKo;
   $('a-valider').innerHTML=a.length?`<h2>Est-ce que c'est ça ?</h2><div class="grid" style="margin-bottom:32px">${a.map(carteT).join('')}</div>`:'';
-  $('en-attente').innerHTML=b.length?`<h2>En attente</h2><p class="small">La recherche se fait quand l'appli est ouverte et que tu as du réseau.</p><div class="grid">${b.map(carteT).join('')}</div>`:a.length?'':'<h2>Rien en attente</h2><p>Les pierres que tu filmes apparaissent ici, même sans réseau.</p>';
+  $('en-attente').innerHTML=b.length?`<h2>${cle?'En attente':'Nom à trouver'}</h2><p class="small">${cle?'La recherche se fait quand l’appli est ouverte et que tu as du réseau.':'Ouvre une pierre pour chercher dans le guide, écrire son nom ou partager ses photos.'}</p><div class="grid">${b.map(carteT).join('')}</div>`:a.length?'':'<h2>Rien en attente</h2><p>Les pierres que tu filmes apparaissent ici, même sans réseau.</p>';
   const q=norme($('c-q').value),l=carnet.filter(t=>norme([t.nom,t.fiche?.nom,t.lieu,t.note].join(' ')).includes(q));
   const ok=carnet.filter(t=>t.etat==='ok').length;$('c-compte').textContent=carnet.length?`${carnet.length} trouvaille${carnet.length>1?'s':''}, dont ${ok} validée${ok>1?'s':''}.`:'Ton carnet est vide pour le moment.';
   $('c-liste').innerHTML=l.map(carteT).join('');
@@ -172,16 +182,17 @@ const OBS=[['verre','Elle raye le verre ?',['Oui','Non']],['vinaigre','Le vinaig
 function fiche(id){
   const t=carnet.find(x=>x.id===id);if(!t)return;ouvert=id;const f=t.fiche,rep=t.etat==='reponse',pierre=f?.est_pierre!==false,k=t.ref||'t-'+t.id;
   const gf=t.etat==='ok'&&toutes().find(x=>x.id===t.ref);
-  let h=`<h2>${esc(t.nom||f?.nom||'Ta pierre')}</h2><p><span class="etat">${ETATS[t.etat]}</span> ${rep&&pierre?`<span class="etat fort">${SUR[f.confiance]||'Incertain'}</span>`:''}</p><div class="strip">${t.vues.map(v=>`<figure><img src="${vue(v)}" alt="Ta pierre"></figure>`).join('')}</div>`;
+  let h=`<h2>${esc(t.nom||f?.nom||'Ta pierre')}</h2><p><span class="etat">${t.etat==='attente'&&!cle?'Nom à trouver':ETATS[t.etat]}</span> ${rep&&pierre?`<span class="etat fort">${SUR[f.confiance]||'Incertain'}</span>`:''}</p><div class="strip">${t.vues.map(v=>`<figure><img src="${vue(v)}" alt="Ta pierre"></figure>`).join('')}</div>`;
   if(t.erreur)h+=`<p class="alerte">${esc(t.erreur)}</p>`;
   if(rep&&pierre)h+=`<h3>Compare avec ces photos</h3>${album(k)||'<p class="small">Aucune photo de comparaison trouvée.</p>'}<div class="avis"><h3>C'est bien « ${esc(f.nom)} » ?</h3><div class="row" style="margin-top:12px"><button class="main" id="oui">Oui, c'est ça</button><button id="non">Non</button><button id="sais-pas">Je ne sais pas</button></div><div id="corrige" hidden><label style="margin-top:14px">Si tu connais le vrai nom<input id="vrai" list="noms" autocomplete="off"></label><datalist id="noms">${toutes().map(x=>`<option value="${esc(x.nom)}">`).join('')}</datalist><div class="row" style="margin-top:10px"><button class="main" id="vrai-ok">Enregistrer ce nom</button><button id="autre">Chercher autre chose</button></div></div></div>`;
+  if(!rep&&t.etat!=='ok'&&t.etat!=='encours')h+=`<div class="avis"><label>Tu connais son nom ?<input id="vrai" list="noms" autocomplete="off"></label><datalist id="noms">${toutes().map(x=>`<option value="${esc(x.nom)}">`).join('')}</datalist><div class="row" style="margin-top:10px"><button class="main" id="vrai-ok">Enregistrer ce nom</button></div></div>`;
   if(rep&&!pierre)h+=`<p>${esc(f.resume)}</p><button class="main" id="force">Si, c'est bien une pierre</button>`;
   if(f&&pierre&&(t.etat!=='ok'||norme(f.nom)===norme(t.nom)))h+=techClaude(f);
   if(gf&&!(f&&norme(f.nom)===norme(t.nom)))h+=techGuide(gf);
   if(t.etat==='ok')h+=album(k);
   h+=`<h3 style="margin-top:28px">Mes observations</h3><div class="form">${OBS.map(o=>`<label>${o[1]}<select id="o-${o[0]}"><option value="">Je ne sais pas</option>${o[2].map(x=>`<option ${t.obs[o[0]]===x?'selected':''}>${x}</option>`).join('')}</select></label>`).join('')}<label class="wide">Lieu<input id="o-lieu" autocomplete="off" value="${esc(t.lieu)}"></label><label class="wide">Notes<textarea id="o-note" rows="2">${esc(t.note)}</textarea></label></div>
   <p class="small" id="gps-t">${esc(ouGps(t))}</p><p class="small" id="f-etat" role="status">Filmée le ${jour(t.date)}. Tes observations s'enregistrent toutes seules.</p>
-  <div class="row"><button id="gps">${t.gps?'Refaire la position':'Noter ma position'}</button>${t.gps?'<button id="voir-carte">Voir sur la carte</button>':''}${t.etat==='encours'?'':`<button id="relance">${f||t.etat==='erreur'?'Relancer la recherche':'Chercher maintenant'}</button>`}${navigator.canShare?'<button id="partage">Partager les photos</button>':''}<button id="g-aide">Ouvrir le guide</button><button class="bad" id="sup">Supprimer</button></div>`;
+  <div class="row"><button id="gps">${t.gps?'Refaire la position':'Noter ma position'}</button>${t.gps?'<button id="voir-carte">Voir sur la carte</button>':''}${t.etat==='encours'||!cle?'':`<button id="relance">${f||t.etat==='erreur'?'Relancer la recherche':'Chercher maintenant'}</button>`}${navigator.canShare?'<button id="partage">Partager les photos</button>':''}<button id="g-aide">Ouvrir le guide</button><button class="bad" id="sup">Supprimer</button></div>`;
   ouvre(h);
   const dit=x=>{if($('f-etat'))$('f-etat').textContent=x},on=(i,fn)=>{if($(i))$(i).onclick=()=>Promise.resolve(fn()).catch(()=>dit('Ça n’a pas été enregistré. Réessaie.'))};
   const lit=()=>{for(const o of OBS)t.obs[o[0]]=$('o-'+o[0]).value||undefined;t.lieu=$('o-lieu').value.trim();t.note=$('o-note').value.trim()};
@@ -189,7 +200,7 @@ function fiche(id){
   const relance=async()=>{lit();t.etat='attente';t.essais=0;t.erreur='';pause=0;cleKo='';await garde(t);dessine();fiche(id);if(!cle)dit('Ajoute ta clé dans les réglages pour lancer la recherche.');else if(!reseau)dit('Pas de réseau. La recherche partira dès que tu en auras, appli ouverte.');file()};
   on('oui',()=>valide(t,f.nom));on('non',()=>{$('corrige').hidden=false;$('vrai').focus()});
   on('sais-pas',async()=>{t.etat='inconnue';await garde(t);dessine();$('d').close()});
-  on('vrai-ok',async()=>{const n=$('vrai').value.trim();if(!n)return;if(norme(n)!==norme(f.nom))t.rejets=[...new Set([...arr(t.rejets),f.nom])];await valide(t,n)});
+  on('vrai-ok',async()=>{const n=$('vrai').value.trim();if(!n)return;if(f&&norme(n)!==norme(f.nom))t.rejets=[...new Set([...arr(t.rejets),f.nom])];await valide(t,n)});
   on('autre',()=>{t.rejets=[...new Set([...arr(t.rejets),f.nom])];t.ref=null;photos.delete('t-'+t.id);efface('photos','t-'+t.id);return relance()});
   on('force',()=>{t.force=true;return relance()});
   on('relance',()=>{t.nom='';t.ref=null;photos.delete('t-'+t.id);return relance()});
@@ -250,13 +261,13 @@ const placees=()=>carnet.filter(t=>t.gps&&isFinite(t.gps.lat)&&isFinite(t.gps.lo
 function points(){const l=placees(),s=carnet.length-l.length;
   $('m-compte').textContent=l.length?`${l.length} pierre${l.length>1?'s':''} sur la carte${s?`, ${s} sans position`:''}.`:'Aucune pierre placée. La position est notée quand tu filmes ou prends une photo avec l’appli.';
   if(!calque)return;calque.clearLayers();
-  for(const t of l)L.circleMarker([t.gps.lat,t.gps.lon],{radius:10,color:'#fff',weight:3,fillColor:t.etat==='ok'?'#0b5a45':'#c2410c',fillOpacity:1}).bindPopup(()=>{const d=document.createElement('div');d.innerHTML=`<img src="${vue(t.vues[0])}" alt=""><b>${esc(t.nom||t.fiche?.nom||'Pierre du '+jour(t.date))}</b><br>${t.etat==='ok'?jour(t.date):ETATS[t.etat]}<button data-t="${esc(t.id)}">Ouvrir la fiche</button>`;d.querySelector('button').onclick=()=>fiche(t.id);return d}).addTo(calque)}
+  for(const t of l)L.circleMarker([t.gps.lat,t.gps.lon],{radius:10,color:'#fff',weight:3,fillColor:t.etat==='ok'?'#0b5a45':'#c2410c',fillOpacity:1}).bindPopup(()=>{const d=document.createElement('div');d.innerHTML=`<img src="${vue(t.vues[0])}" alt=""><b>${esc(t.nom||t.fiche?.nom||'Pierre du '+jour(t.date))}</b><br>${t.etat==='ok'?jour(t.date):t.etat==='attente'&&!cle?'Nom à trouver':ETATS[t.etat]}<button data-t="${esc(t.id)}">Ouvrir la fiche</button>`;d.querySelector('button').onclick=()=>fiche(t.id);return d}).addTo(calque)}
 function tout(){const l=placees();if(l.length)carteGeo.fitBounds(l.map(t=>[t.gps.lat,t.gps.lon]),{padding:[40,40],maxZoom:14,animate:false});else carteGeo.setView([46.6,2.4],5)}
 $('m-tout').onclick=()=>carteGeo&&tout();
 $('m-moi').onclick=()=>{if(!carteGeo)return;$('m-compte').textContent='Recherche de ta position…';navigator.geolocation?.getCurrentPosition(p=>{const c=[p.coords.latitude,p.coords.longitude];moi?.remove();moi=L.circleMarker(c,{radius:8,color:'#fff',weight:3,fillColor:'#1d6fd1',fillOpacity:1}).bindTooltip('Tu es ici').addTo(carteGeo);carteGeo.setView(c,15);points()},()=>{$('m-compte').textContent='Position introuvable. Vérifie que la localisation est autorisée.'},{enableHighAccuracy:true,timeout:30000})};
 
 // ---------- menu et réglages ----------
-function va(v){for(const x of ['film','guide','carnet','carte','reglages'])$('v-'+x).hidden=x!==v;for(const b of document.querySelectorAll('nav button'))b.dataset.v===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');scrollTo(0,0);if(v==='reglages'){bilan();etatCle()}if(v==='carte')carte()}
+function va(v){for(const x of ['film','guide','carnet','carte','reglages'])$('v-'+x).hidden=x!==v;for(const b of document.querySelectorAll('nav button'))b.dataset.v===v?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');scrollTo(0,0);if(v==='reglages'){bilan();etatCle()}if(v==='carte')carte();if(v==='guide')telecharge()}
 document.querySelector('nav').onclick=e=>{const b=e.target.closest('button');if(b)va(b.dataset.v)};$('va-cle').onclick=()=>va('reglages');
 async function etatCle(){const d=await regle('depense')||0;$('cle-etat').textContent=(cleKo||(cle?'Clé enregistrée, recherche automatique activée.':'Aucune clé enregistrée.'))+(d?` Dépense estimée depuis le début : ${d.toFixed(2).replace('.',',')} $.`:'')}
 $('cle-ok').onclick=async()=>{const v=$('cle').value.trim();if(!/^sk-ant-[\w-]{20,}$/.test(v)){$('cle-etat').textContent='Cette clé n’a pas la bonne forme. Elle doit commencer par sk-ant-.';return}cle=v;cleKo='';pause=0;$('cle').value='';await ecrit('reglages',v,'cle');etatCle();dessine();sonde()};
@@ -271,10 +282,13 @@ $('restaure').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(
 
 // ---------- démarrage ----------
 const pret=t=>$('pret').textContent=t;
-if('serviceWorker' in navigator){navigator.serviceWorker.addEventListener('message',e=>{if('pret' in e.data)pret(e.data.pret?'Prêt pour la forêt : l’appli s’ouvre sans réseau.':'Mode hors ligne incomplet. Ouvre l’appli une fois avec du réseau.')});
+if('serviceWorker' in navigator){navigator.serviceWorker.addEventListener('message',e=>{if('pret' in e.data)pret(e.data.pret?'Prêt pour la forêt : l’appli s’ouvre sans réseau. Version '+(e.data.v||'')+'.':'Mode hors ligne incomplet. Ouvre l’appli une fois avec du réseau.')});
+  let avant=!!navigator.serviceWorker.controller,neuf=false;const recharge=()=>{if(neuf&&!$('d').open&&!enTrain&&!$('film').disabled&&!$('cle').value)location.reload()};
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(avant){neuf=true;recharge()}avant=true});$('d').addEventListener('close',()=>setTimeout(recharge,300));
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)navigator.serviceWorker.getRegistration().then(r=>r?.update()).catch(()=>{})});
   navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(r=>r.active.postMessage('verifie')).catch(()=>pret('Le mode hors ligne n’a pas pu être installé. Ouvre l’appli dans Safari ou Chrome.'))}else pret('Ce navigateur ne permet pas le mode hors ligne.');
 (async()=>{va('film');
   try{fiches=await(await fetch('fiches.json')).json()}catch(e){msg('Le guide n’a pas pu être chargé. Rouvre l’appli avec du réseau.',true)}
   try{[carnet,perso,cle]=await Promise.all([tous('carnet'),tous('perso'),regle('cle')]);cle=cle||'';carnet.sort((a,b)=>b.date-a.date);for(const t of carnet)if(t.etat==='encours')t.etat='attente';for(const p of await tous('photos'))if(p.v===2||arr(p.liste).length)photos.set(p.id,arr(p.liste));navigator.storage?.persist?.()}catch(e){msg('La mémoire du téléphone est inaccessible : rien ne sera enregistré. Quitte la navigation privée.',true)}
-  dessine();guide();sonde()})();
+  stop=!!await regle('pause-images').catch(()=>false);dessine();guide();sonde()})();
 }
