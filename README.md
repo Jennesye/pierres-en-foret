@@ -1,4 +1,4 @@
-# Pierres en forêt
+# Pierres
 
 Petite application web installable pour reconnaître des pierres, avec ou sans réseau.
 

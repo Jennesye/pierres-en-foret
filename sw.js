@@ -1,5 +1,5 @@
 // Garde toute l'appli dans le téléphone. Changer V à chaque nouvelle version des fichiers.
-const V='pierres-foret-v1';
+const V='pierres-foret-v2';
 const F=['./','./index.html','./app.js','./anthropic.js','./fiches.json','./gloock.woff2','./figtree.woff2','./manifest.webmanifest','./icon-180.png','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(F.map(u=>new Request(u,{cache:'reload'})))).then(()=>self.skipWaiting()))});
 // ne supprime que ses propres anciennes versions : d'autres applis peuvent partager la même adresse
